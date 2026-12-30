@@ -63,7 +63,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -352,6 +352,21 @@ jobs:
           if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
             args+=(--init-data)
           fi
+          # This build only mounts the separate GPT partition created by dual_sys.
+          # Refuse to fall back to Android userdata on a missing or ambiguous name.
+          test "$(git -C drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
+          python3 - <<'PY'
+          from pathlib import Path
+          f = Path('drivers/ShengUfs/RootLayout.h')
+          text = f.read_text()
+          for src, dst in [('static const char wanted[] = "userdata";', 'static const char wanted[] = "unixnu";'),
+                           ('no userdata partition', 'no unixnu partition'),
+                           ('duplicate userdata partition', 'duplicate unixnu partition')]:
+              if text.count(src) != 1:
+                  raise SystemExit('Unexpected ShengUfs partition lookup')
+              text = text.replace(src, dst)
+          f.write_text(text)
+          PY
           scripts/package.sh "${args[@]}"
 
       - uses: actions/cache/save@v4
