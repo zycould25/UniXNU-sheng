@@ -208,7 +208,7 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
-      - name: locate the runner's LLVM and Rust linker
+      - name: pair the hosted LLVM 20 with LLD 20
         run: |
           test "$(uname -m)" = x86_64
           LLVM_PREFIX=$(brew --prefix llvm@20)
@@ -218,10 +218,17 @@ jobs:
             test -x "$LLVM_PREFIX/bin/$name"
             ln -s "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
           done
-          RUST_LLD="$(rustc +stable --print sysroot)/lib/rustlib/x86_64-apple-darwin/bin/rust-lld"
-          test -x "$RUST_LLD"
-          printf '#!/bin/bash\nexec "%s" -flavor link "$@"\n' "$RUST_LLD" > "$TOOLCHAIN_DIR/lld-link"
-          chmod +x "$TOOLCHAIN_DIR/lld-link"
+          if HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --force-bottle lld@20 && test -x "$(brew --prefix lld@20)/bin/lld-link"; then
+            ln -s "$(brew --prefix lld@20)/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          else
+            rustup toolchain install 1.89.0 --profile minimal
+            RUST_LLD="$(rustc +1.89.0 --print sysroot)/lib/rustlib/x86_64-apple-darwin/bin/rust-lld"
+            test -x "$RUST_LLD"
+            printf '#!/bin/bash\nexec "%s" -flavor link "$@"\n' "$RUST_LLD" > "$TOOLCHAIN_DIR/lld-link"
+            chmod +x "$TOOLCHAIN_DIR/lld-link"
+          fi
+          "$TOOLCHAIN_DIR/clang" --version | grep -F 'version 20.'
+          "$TOOLCHAIN_DIR/lld-link" --version | grep -F 'LLD 20.'
           "$TOOLCHAIN_DIR/lld-link" --version
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
