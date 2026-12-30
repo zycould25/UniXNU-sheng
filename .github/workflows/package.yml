@@ -229,6 +229,13 @@ jobs:
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          for tool in "$LLVM_PREFIX"/bin/llvm-*; do
+            if [ -x "$tool" ]; then ln -s "$tool" "$PWD/host-bin/$(basename "$tool")"; fi
+          done
+          for tool in llvm-objcopy llvm-nm llvm-objdump llvm-readobj llvm-ar; do
+            test -x "$PWD/host-bin/$tool"
+          done
+          ln -s "$TOOLCHAIN_DIR/lld-link" "$PWD/host-bin/lld-link"
           echo "$PWD/host-bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           df -h .
@@ -277,7 +284,7 @@ jobs:
           # Fail fast, naming the tool, before building.
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy ipsw unifdef zstd; do
+                   mformat mcopy ipsw unifdef zstd llvm-objcopy llvm-nm llvm-objdump; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
