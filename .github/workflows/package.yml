@@ -63,7 +63,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -208,27 +208,55 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
-      - name: tools
+      - name: locate the runner's LLVM and Rust linker
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
-          BISON_PREFIX=$(brew --prefix bison)
-          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
-          {
-            echo "$HOME/.cargo/bin"
-            echo "$BISON_PREFIX/bin"
-          } >> "$GITHUB_PATH"
+          test "$(uname -m)" = x86_64
+          LLVM_PREFIX=$(brew --prefix llvm@20)
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
-          mkdir -p "$TOOLCHAIN_DIR"
+          mkdir -p "$TOOLCHAIN_DIR" "$PWD/host-bin"
           for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+            test -x "$LLVM_PREFIX/bin/$name"
+            ln -s "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
           done
-          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          RUST_LLD="$(rustc +stable --print sysroot)/lib/rustlib/x86_64-apple-darwin/bin/rust-lld"
+          test -x "$RUST_LLD"
+          printf '#!/bin/bash\nexec "%s" -flavor link "$@"\n' "$RUST_LLD" > "$TOOLCHAIN_DIR/lld-link"
+          chmod +x "$TOOLCHAIN_DIR/lld-link"
+          "$TOOLCHAIN_DIR/lld-link" --version
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
-
+          echo "$PWD/host-bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          df -h .
+      - name: pinned host utilities from their release archives
+        run: |
+          mkdir -p host-packages/{glsl,ipsw}
+          cd host-packages
+          curl -fsSL --retry 3 --max-time 180 -o glsl.tar.gz https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz
+          curl -fsSL --retry 3 --max-time 180 -o ipsw.tar.gz https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz
+          echo 'acda3719606175cb4617ef6b510ddf5048d46b9106c7c4482c377b176cb43972  glsl.tar.gz' | shasum -a 256 -c -
+          echo '8aee35509bc6798878433923006f846156e83046a12965e37946c3c333e55ec1  ipsw.tar.gz' | shasum -a 256 -c -
+          tar -xzf glsl.tar.gz -C glsl
+          tar -xzf ipsw.tar.gz -C ipsw
+          shader=$(find "$PWD/glsl" -type f \( -name glslang -o -name glslangValidator \) | head -1)
+          util=$(find "$PWD/ipsw" -type f -name ipsw | head -1)
+          test -n "$shader" && test -n "$util" || exit 1
+          install -m 755 "$util" ../host-bin/ipsw
+          install -m 755 "$shader" ../host-bin/glslangValidator
+          ln -s glslangValidator ../host-bin/glslang
+          glslangValidator --version
+          ipsw version
+      - name: install remaining tools
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: |
+          brew install dtc mtools bison unifdef
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - name: tools
+        run: |
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           RUST_CHANNEL="stable"
           if [ -f "NativeMetal/rust-toolchain.toml" ]; then
             PARSED=$(python3 - <<'PY'
@@ -352,6 +380,21 @@ jobs:
           if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
             args+=(--init-data)
           fi
+          # This build only mounts the separate GPT partition created by dual_sys.
+          # Refuse to fall back to Android userdata on a missing or ambiguous name.
+          test "$(git -C drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
+          python3 - <<'PY'
+          from pathlib import Path
+          f = Path('drivers/ShengUfs/RootLayout.h')
+          text = f.read_text()
+          for src, dst in [('static const char wanted[] = "userdata";', 'static const char wanted[] = "unixnu";'),
+                           ('no userdata partition', 'no unixnu partition'),
+                           ('duplicate userdata partition', 'duplicate unixnu partition')]:
+              if text.count(src) != 1:
+                  raise SystemExit('Unexpected ShengUfs partition lookup')
+              text = text.replace(src, dst)
+          f.write_text(text)
+          PY
           scripts/package.sh "${args[@]}"
 
       - uses: actions/cache/save@v4
